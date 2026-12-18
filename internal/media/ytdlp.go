@@ -25,6 +25,10 @@ type YtDlp struct {
 	Proxy   string
 	Cookies string
 	Extra   []string
+
+	// mu keeps downloads (readers) and an upgrade of yt-dlp (writer) apart:
+	// pip must not replace yt-dlp's files under a running download.
+	mu sync.RWMutex
 }
 
 // DownloadError carries a machine-readable code and a message for organisers.
@@ -50,9 +54,12 @@ func (y *YtDlp) args(id, outDir string) []string {
 		"--no-playlist",
 		"--newline",
 		"--no-mtime",
-		// Prefer H.264/AAC up to 1080p: plays in every browser and needs no re-encode for preview.
+		// Up to 1080p, H.264/AAC when there is a choice: plays in every
+		// browser for the editor's preview. Resolution comes first: ranked
+		// by codec first, YouTube's 360p file with sound built in (format 18)
+		// beats 1080p video with separate sound.
 		"-f", "bv*[height<=1080]+ba/b[height<=1080]/bv*+ba/b",
-		"-S", "vcodec:h264,acodec:aac",
+		"-S", "res:1080,vcodec:h264,acodec:aac",
 		"--merge-output-format", "mp4",
 		"--remux-video", "mp4",
 		"-o", filepath.Join(outDir, "%(id)s.%(ext)s"),
@@ -77,6 +84,8 @@ func (y *YtDlp) args(id, outDir string) []string {
 
 // Download fetches the video into outDir. onProgress receives 0..1 per downloaded stream.
 func (y *YtDlp) Download(ctx context.Context, id, outDir string, onProgress func(float64)) (DownloadResult, error) {
+	y.mu.RLock()
+	defer y.mu.RUnlock()
 	cmd := exec.CommandContext(ctx, y.Path, y.args(id, outDir)...)
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
@@ -158,6 +167,15 @@ func parseProgress(s string) (float64, bool) {
 	return min(done/total, 1), true
 }
 
+// CodeOutdated marks a download that failed because yt-dlp is behind
+// YouTube; a newer yt-dlp usually fixes it.
+const CodeOutdated = "outdated"
+
+// UpdateFixes reports whether a newer yt-dlp may fix a failed download.
+func UpdateFixes(code string) bool {
+	return code == CodeOutdated || code == "forbidden" || code == "format"
+}
+
 // classify maps yt-dlp's stderr to an explanation an organiser can act on.
 func classify(stderr string, err error) *DownloadError {
 	s := strings.ToLower(stderr)
@@ -180,9 +198,15 @@ func classify(stderr string, err error) *DownloadError {
 	case strings.Contains(s, "http error 429") || strings.Contains(s, "too many requests"):
 		return &DownloadError{Code: "rate_limited", Detail: last,
 			Message: "YouTube тимчасово обмежив запити з сервера. Спробуйте пізніше або через проксі"}
-	case strings.Contains(s, "javascript runtime") || strings.Contains(s, "challenge solv") || strings.Contains(s, "yt-dlp-ejs") || strings.Contains(s, "remote-components"):
+	case strings.Contains(s, "no supported javascript runtime"):
 		return &DownloadError{Code: "js_runtime", Detail: last,
-			Message: "yt-dlp потребує JavaScript-рушій (deno) для YouTube. Встановіть deno або скористайтесь Docker-образом"}
+			Message: "yt-dlp не знайшов JavaScript-рушій (deno), без якого YouTube не віддає відео. Встановіть deno або скористайтесь Docker-образом"}
+	// The solver of YouTube's player challenges failed while deno is there:
+	// YouTube changed its player and this yt-dlp predates the fix.
+	case strings.Contains(s, "challenge solving failed") || strings.Contains(s, "signature solving failed") ||
+		strings.Contains(s, "error solving") || strings.Contains(s, "challenge solver"):
+		return &DownloadError{Code: CodeOutdated, Detail: last,
+			Message: "YouTube змінив захист відео, а yt-dlp на сервері застарів. Сервер оновлює yt-dlp сам і повторить завантаження за кілька хвилин (без Docker оновіть yt-dlp вручну)"}
 	case strings.Contains(s, "http error 403"):
 		return &DownloadError{Code: "forbidden", Detail: last,
 			Message: "YouTube відхилив запит (403). Найчастіше допомагає оновлення yt-dlp; на VPS — cookies або проксі"}
@@ -236,6 +260,13 @@ var versionCache struct {
 // Version returns `yt-dlp --version` and how many days old that release is
 // (-1 when unknown). YouTube breaks old releases within weeks. The answer is
 // cached for a few minutes because the show tab polls it.
+// forgetVersion makes the next Version call ask yt-dlp again.
+func forgetVersion() {
+	versionCache.Lock()
+	versionCache.value = ""
+	versionCache.Unlock()
+}
+
 func (y *YtDlp) Version(ctx context.Context) (string, int) {
 	versionCache.Lock()
 	defer versionCache.Unlock()

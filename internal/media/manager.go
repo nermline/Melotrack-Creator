@@ -28,10 +28,13 @@ type Notifier interface {
 
 type Options struct {
 	// RetryDelay is how long a job waits before retrying an unreachable worker.
-	RetryDelay      time.Duration
-	DownloadWorkers int
-	RenderWorkers   int
-	ClipHeight      int
+	RetryDelay time.Duration
+	// OutdatedRetryDelay is how long a download that failed because yt-dlp
+	// is behind YouTube waits for an upgrade before it is tried once more.
+	OutdatedRetryDelay time.Duration
+	DownloadWorkers    int
+	RenderWorkers      int
+	ClipHeight         int
 }
 
 // Manager owns every background job: downloads, uploads, metadata and renders.
@@ -60,6 +63,9 @@ type Manager struct {
 	debouncers map[uint]*time.Timer
 	gcTimer    *time.Timer
 	ctx        context.Context
+
+	updater *Updater      // upgrades the local yt-dlp; nil when it cannot
+	retried map[uint]bool // media retried once after an outdated-yt-dlp failure
 }
 
 type runningRender struct {
@@ -73,6 +79,9 @@ func NewManager(db *gorm.DB, st *Storage, ff *FFmpeg, meta *MetaFetcher, dl Down
 	if opt.RetryDelay <= 0 {
 		opt.RetryDelay = 30 * time.Second
 	}
+	if opt.OutdatedRetryDelay <= 0 {
+		opt.OutdatedRetryDelay = 10 * time.Minute
+	}
 	return &Manager{
 		db: db, st: st, ff: ff, meta: meta, dl: dl, rd: rd, opt: opt,
 		notify:     nopNotifier{},
@@ -83,8 +92,55 @@ func NewManager(db *gorm.DB, st *Storage, ff *FFmpeg, meta *MetaFetcher, dl Down
 		uploads:    map[uint]string{},
 		rendering:  map[uint]runningRender{},
 		debouncers: map[uint]*time.Timer{},
+		retried:    map[uint]bool{},
 		ctx:        context.Background(),
 	}
+}
+
+// SetUpdater lets the manager upgrade the local yt-dlp when downloads fail
+// because it is behind YouTube; after an upgrade those downloads run again.
+func (m *Manager) SetUpdater(u *Updater) {
+	m.updater = u
+	u.OnUpdated = func(string, string) { m.retryOutdated() }
+}
+
+// afterOutdated handles a download that a newer yt-dlp may fix: upgrade the
+// local yt-dlp (a remote worker upgrades its own) and try the song once more
+// a little later.
+func (m *Manager) afterOutdated(mediaID uint) {
+	if m.updater != nil {
+		m.updater.Kick(m.ctx, "download failed")
+	}
+	m.mu.Lock()
+	again := !m.retried[mediaID]
+	m.retried[mediaID] = true
+	m.mu.Unlock()
+	if again {
+		time.AfterFunc(m.opt.OutdatedRetryDelay, func() {
+			if m.ctx.Err() == nil {
+				m.retryIfStillOutdated(mediaID)
+			}
+		})
+	}
+}
+
+// retryOutdated runs again every download that failed because yt-dlp was
+// behind YouTube (called after yt-dlp was upgraded).
+func (m *Manager) retryOutdated() {
+	var ids []uint
+	m.db.Model(&store.Media{}).Where("status = ?", store.MediaError).Pluck("id", &ids)
+	for _, id := range ids {
+		m.retryIfStillOutdated(id)
+	}
+}
+
+func (m *Manager) retryIfStillOutdated(mediaID uint) {
+	var med store.Media
+	if m.db.First(&med, mediaID).Error != nil || med.Status != store.MediaError || !UpdateFixes(med.ErrorCode) {
+		return
+	}
+	slog.Info("retrying download after a yt-dlp failure", "youtube", med.YouTubeID, "code", med.ErrorCode)
+	_ = m.RetryDownload(mediaID)
 }
 
 func (m *Manager) SetNotifier(n Notifier) { m.notify = n }
@@ -274,6 +330,9 @@ func (m *Manager) runDownload(ctx context.Context, mediaID uint) {
 		if errors.As(err, &de) {
 			slog.Warn("download failed", "youtube", med.YouTubeID, "code", de.Code, "detail", de.Detail)
 			m.failMedia(med.ID, de.Code, de.Message, de.Detail)
+			if UpdateFixes(de.Code) {
+				m.afterOutdated(med.ID)
+			}
 		} else {
 			slog.Warn("download failed", "youtube", med.YouTubeID, "err", err)
 			m.failMedia(med.ID, "failed", "Не вдалося завантажити відео", err.Error())

@@ -28,6 +28,7 @@ type Options struct {
 	Token           string
 	Dir             string // working directory: cache/, results/, tmp/
 	YtDlp           *media.YtDlp
+	Updater         *media.Updater // upgrades yt-dlp when YouTube outpaces it; may be nil
 	FFmpeg          *media.FFmpeg
 	DownloadWorkers int
 	RenderWorkers   int
@@ -206,6 +207,9 @@ func (s *Server) download(w http.ResponseWriter, r *http.Request) {
 		var de *media.DownloadError
 		if errors.As(err, &de) {
 			slog.Warn("download failed", "youtube", req.YouTubeID, "code", de.Code, "detail", de.Detail)
+			if s.opt.Updater != nil && media.UpdateFixes(de.Code) {
+				s.opt.Updater.Kick(context.Background(), "download failed")
+			}
 			st.fail(de.Code, de.Message, de.Detail)
 		} else {
 			st.fail("failed", "Не вдалося завантажити відео", err.Error())

@@ -135,6 +135,18 @@ func TestClassify(t *testing.T) {
 		"ERROR: unable to download video data: HTTP Error 429: Too Many Requests":  "rate_limited",
 		"ERROR: unable to download video data: HTTP Error 403: Forbidden":          "forbidden",
 		"ERROR: something odd": "failed",
+		// What yt-dlp 2026.10.26 printed on 2026-12-18, when YouTube's new
+		// player broke its challenge solver: deno is there, yt-dlp is old.
+		`WARNING: [youtube] [jsc] Error solving 2 challenge requests using "deno" provider: Error running deno process (returncode: 1): error: Uncaught (in promise) TypeError: a.addOnDisposeCallback is not a function
+WARNING: [youtube] crND7VUPc8w: Signature solving failed: Some formats may be missing. Ensure you have a supported JavaScript runtime and challenge solver script distribution installed. Review any warnings presented before this message.
+WARNING: [youtube] crND7VUPc8w: n challenge solving failed: Some formats may be missing. Ensure you have a supported JavaScript runtime and challenge solver script distribution installed.
+ERROR: unable to download video data: HTTP Error 403: Forbidden`: CodeOutdated,
+		// deno really missing.
+		`WARNING: [youtube] No supported JavaScript runtime could be found. Only deno is enabled by default; to use another runtime add --js-runtimes RUNTIME[:PATH]
+WARNING: [youtube] abc: n challenge solving failed: Some formats may be missing. Ensure you have a supported JavaScript runtime and challenge solver script distribution installed.
+ERROR: unable to download video data: HTTP Error 403: Forbidden`: "js_runtime",
+		// A bot check wins over challenge warnings: a newer yt-dlp would not help.
+		"WARNING: [youtube] abc: n challenge solving failed: Some formats may be missing.\nERROR: [youtube] abc: Sign in to confirm you’re not a bot": "bot_check",
 	}
 	for stderr, want := range cases {
 		if got := classify(stderr, nil).Code; got != want {
@@ -209,5 +221,15 @@ func TestParseEBUR128(t *testing.T) {
 		if got[i] != want[i] {
 			t.Fatalf("got %v, want %v", got, want)
 		}
+	}
+}
+
+// Resolution comes before codecs in yt-dlp's sort: ranked by codec first,
+// YouTube's 360p file with built-in sound (format 18) beat 1080p.
+func TestFormatSortPrefersResolution(t *testing.T) {
+	args := (&YtDlp{}).args("dQw4w9WgXcQ", "/tmp")
+	i := slices.Index(args, "-S")
+	if i < 0 || !strings.HasPrefix(args[i+1], "res:1080,") {
+		t.Fatalf("sort = %v", args)
 	}
 }

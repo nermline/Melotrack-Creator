@@ -55,8 +55,13 @@ type Config struct {
 	YtDlpProxy     string `envconfig:"YTDLP_PROXY"`
 	YtDlpCookies   string `envconfig:"YTDLP_COOKIES"`
 	YtDlpExtraArgs string `envconfig:"YTDLP_EXTRA_ARGS"`
-	FFmpegPath     string `envconfig:"FFMPEG_PATH" default:"ffmpeg"`
-	FFprobePath    string `envconfig:"FFPROBE_PATH" default:"ffprobe"`
+	// Keep yt-dlp up to date while running (when it has its own virtualenv,
+	// as in the Docker image), with nightly builds and the PO-token plugin.
+	YtDlpAutoUpdate  bool   `envconfig:"YTDLP_AUTO_UPDATE" default:"true"`
+	YtDlpNightly     bool   `envconfig:"YTDLP_NIGHTLY"`
+	YtDlpPotProvider bool   `envconfig:"YTDLP_POT_PROVIDER"`
+	FFmpegPath       string `envconfig:"FFMPEG_PATH" default:"ffmpeg"`
+	FFprobePath      string `envconfig:"FFPROBE_PATH" default:"ffprobe"`
 
 	DownloadWorkers int   `envconfig:"DOWNLOAD_WORKERS" default:"2"`
 	RenderWorkers   int   `envconfig:"RENDER_WORKERS" default:"1"`
@@ -83,8 +88,13 @@ type WorkerConfig struct {
 	YtDlpProxy     string `envconfig:"YTDLP_PROXY"`
 	YtDlpCookies   string `envconfig:"YTDLP_COOKIES"`
 	YtDlpExtraArgs string `envconfig:"YTDLP_EXTRA_ARGS"`
-	FFmpegPath     string `envconfig:"FFMPEG_PATH" default:"ffmpeg"`
-	FFprobePath    string `envconfig:"FFPROBE_PATH" default:"ffprobe"`
+	// Keep yt-dlp up to date while running (when it has its own virtualenv,
+	// as in the Docker image), with nightly builds and the PO-token plugin.
+	YtDlpAutoUpdate  bool   `envconfig:"YTDLP_AUTO_UPDATE" default:"true"`
+	YtDlpNightly     bool   `envconfig:"YTDLP_NIGHTLY"`
+	YtDlpPotProvider bool   `envconfig:"YTDLP_POT_PROVIDER"`
+	FFmpegPath       string `envconfig:"FFMPEG_PATH" default:"ffmpeg"`
+	FFprobePath      string `envconfig:"FFPROBE_PATH" default:"ffprobe"`
 
 	DownloadWorkers int `envconfig:"DOWNLOAD_WORKERS" default:"2"`
 	RenderWorkers   int `envconfig:"RENDER_WORKERS" default:"2"`

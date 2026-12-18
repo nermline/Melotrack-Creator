@@ -97,6 +97,13 @@ func runServer() error {
 		RenderWorkers:   cfg.RenderWorkers,
 		ClipHeight:      cfg.ClipHeight,
 	})
+	// Downloads here keep this yt-dlp current; a remote worker updates its own.
+	var updater *media.Updater
+	if cfg.DownloadWorkerURL == "" && cfg.YtDlpAutoUpdate {
+		if updater = media.NewUpdater(yt, media.YtDlpPackages(cfg.YtDlpPotProvider), cfg.YtDlpNightly); updater != nil {
+			mgr.SetUpdater(updater)
+		}
+	}
 
 	if err := audit.Open(filepath.Join(cfg.DataDir, "logs")); err != nil {
 		return err
@@ -117,6 +124,9 @@ func runServer() error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	mgr.Start(ctx)
+	if updater != nil {
+		go updater.Run(ctx)
+	}
 
 	return serve(ctx, &http.Server{
 		Addr:              cfg.ListenAddr(),
@@ -131,11 +141,17 @@ func runWorker() error {
 		return err
 	}
 	checkTools(cfg.FFmpegPath, cfg.FFprobePath, cfg.YtDlpPath)
+	yt := &media.YtDlp{Path: cfg.YtDlpPath, Proxy: cfg.YtDlpProxy, Cookies: cfg.YtDlpCookies, Extra: splitArgs(cfg.YtDlpExtraArgs)}
+	var updater *media.Updater
+	if cfg.YtDlpAutoUpdate {
+		updater = media.NewUpdater(yt, media.YtDlpPackages(cfg.YtDlpPotProvider), cfg.YtDlpNightly)
+	}
 	srv, err := worker.NewServer(worker.Options{
 		Name:            cfg.Name,
 		Token:           cfg.Token,
 		Dir:             filepath.Join(cfg.DataDir, "worker"),
-		YtDlp:           &media.YtDlp{Path: cfg.YtDlpPath, Proxy: cfg.YtDlpProxy, Cookies: cfg.YtDlpCookies, Extra: splitArgs(cfg.YtDlpExtraArgs)},
+		YtDlp:           yt,
+		Updater:         updater,
 		FFmpeg:          &media.FFmpeg{FFmpeg: cfg.FFmpegPath, FFprobe: cfg.FFprobePath},
 		DownloadWorkers: cfg.DownloadWorkers,
 		RenderWorkers:   cfg.RenderWorkers,
@@ -147,6 +163,9 @@ func runWorker() error {
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	if updater != nil {
+		go updater.Run(ctx)
+	}
 	go func() {
 		t := time.NewTicker(30 * time.Minute)
 		defer t.Stop()

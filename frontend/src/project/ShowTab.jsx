@@ -226,6 +226,13 @@ export default function ShowTab({ store }) {
                             <p className="m-0">
                                 Черга: завантажень {system.queue.downloads}, нарізок {system.queue.renders} · кліпи {system.clip_height}p
                             </p>
+                            {!system.workers?.some((w) => w.role === 'download') && (
+                                // Downloads run here: an old yt-dlp is the usual reason YouTube refuses.
+                                <p className={cx('m-0 mt-1', system.ytdlp_age_days > 30 && 'text-warn')}>
+                                    yt-dlp {system.ytdlp_version}
+                                    {system.ytdlp_age_days > 30 && ` · випущено ${system.ytdlp_age_days} дн. тому, сервер оновить його сам`}
+                                </p>
+                            )}
                             <Workers list={system.workers} />
                         </div>
                     )}
